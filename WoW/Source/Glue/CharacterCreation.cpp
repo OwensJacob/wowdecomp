@@ -1,5 +1,7 @@
+#include "WoW/Common/ClassMask.h"
 #include "CharacterCreation.h"
 #include <cstring>
+#include "WoW/Common/ComponentCore/EsteriaAppearance.h"
 #include "Engine/Source/Event/Event.h"
 #include "Engine/Source/FrameScript/FrameScript.h"
 #include "Engine/Source/Model2/M2Model.h"
@@ -35,7 +37,7 @@ int32_t CCharacterCreation::m_selectedClassID = 1;
 int32_t CCharacterCreation::m_existingCharacterIndex = -1;
 
 // STATIC: 0x00B6B0D0
-CharacterPreferences* CCharacterCreation::m_charPreferences[22][2];
+CharacterPreferences* CCharacterCreation::m_charPreferences[CCharacterCreation::MAX_RACES][2];
 
 // STATIC: 0x00B6B180
 uint32_t CCharacterCreation::m_raceIndex;
@@ -122,7 +124,7 @@ void CCharacterCreation::Shutdown() {
     CCharacterCreation::m_nameGen.m_names.Clear();
     CCharacterCreation::m_nameGen.m_dictionary.Clear();
 
-    for (uint32_t i = 0; i < 22; i++) {
+    for (uint32_t i = 0; i < CCharacterCreation::MAX_RACES; i++) {
         for (uint32_t j = 0; j < 2; j++) {
             delete CCharacterCreation::m_charPreferences[i][j];
             CCharacterCreation::m_charPreferences[i][j] = nullptr;
@@ -162,6 +164,9 @@ void CCharacterCreation::OnHide() {
 // VERIFY: f3353031 auto
 // OFFSET: 0x004DFFE0
 bool IsRaceClassValid(int32_t raceID, int32_t classID) {
+    if (classID < 1 || classID > WOWDECOMP_MAX_CLASSES) {
+        return false;
+    }
     for (int32_t i = 0; i < g_charBaseInfoDB.m_numRecords; i++) {
         CharBaseInfoRec* rec = i >= 0 && i < g_charBaseInfoDB.m_numRecords ? &g_charBaseInfoDB.m_records[i] : nullptr;
 
@@ -215,8 +220,11 @@ void CCharacterCreation::SetCharacterFacing(float facing) {
 // VERIFY: 308d1147 auto
 // OFFSET: 0x004E01B0
 bool CCharacterCreation::IsClassAvailable(int32_t classID) {
+    if (classID < 1 || classID > WOWDECOMP_MAX_CLASSES) {
+        return false;
+    }
     for (uint32_t i = 0; i < CCharacterCreation::m_classes.Count(); i++) {
-        if (CCharacterCreation::m_classes.m_data[i]->m_id == classID) {
+        if (CCharacterCreation::m_classes.m_data[i] && CCharacterCreation::m_classes.m_data[i]->m_id == classID) {
             return true;
         }
     }
@@ -394,28 +402,32 @@ int32_t CCharacterCreation::GetExistingClassIndex() {
 // VERIFY: 6c4329fd manual
 // OFFSET: 0x004E0F50
 int32_t CCharacterCreation::GetRandomClassID() {
-    int32_t classes[10];
-    int32_t count = 0;
+    TSGrowableArray<int32_t> classes;
     uint8_t expansion = ClientServices::Connection()->m_accountExpansion;
 
     for (uint32_t i = 0; i < CCharacterCreation::m_classes.Count(); i++) {
         ChrClassesRec* rec = CCharacterCreation::m_classes.m_data[i];
 
-        if (expansion >= rec->m_requiredExpansion) {
-            classes[count++] = rec->m_id;
+        if (rec && rec->m_id >= 1 && rec->m_id <= WOWDECOMP_MAX_CLASSES && expansion >= rec->m_requiredExpansion) {
+            classes.New(rec->m_id);
         }
     }
 
-    if (count <= 0) {
-        return classes[0];
+    if (!classes.Count()) {
+        return 0;
     }
 
-    return classes[static_cast<uint32_t>((static_cast<uint64_t>(count) * CRandom::uint32_(g_rndSeed)) >> 32)];
+    return classes[static_cast<uint32_t>((static_cast<uint64_t>(classes.Count()) * CRandom::uint32_(g_rndSeed)) >> 32)];
 }
 
 // VERIFY: b15e5451 auto
 // OFFSET: 0x004E0FD0
 void CCharacterCreation::Dress() {
+    // Esteria: a race whose model failed to load leaves a component without a model.
+    if (!CCharacterCreation::m_character || !CCharacterCreation::m_character->m_data.m_model) {
+        return;
+    }
+
     if (CCharacterCreation::m_existingCharacterIndex >= 0) {
         CharacterSelectionDisplay* display = CCharacterSelection::GetCharacterDisplay(CCharacterCreation::m_existingCharacterIndex);
 
@@ -670,6 +682,11 @@ void CCharacterCreation::SetSelectedClass(int32_t classID) {
 
     CCharacterCreation::m_selectedClassID = classID;
 
+    // Esteria: races without a loadable model leave no character to rebuild.
+    if (!CCharacterCreation::m_character || !CCharacterCreation::m_character->m_data.m_model) {
+        return;
+    }
+
     ComponentData data;
     data.m_preferences.m_raceID = CCharacterCreation::m_character->m_data.m_preferences.m_raceID;
     data.m_preferences.m_sexID = CCharacterCreation::m_character->m_data.m_preferences.m_sexID;
@@ -712,7 +729,9 @@ void CCharacterCreation::CalcClasses(int32_t raceID) {
     for (int32_t i = 0; static_cast<uint32_t>(i) < static_cast<uint32_t>(g_charBaseInfoDB.m_numRecords); i++) {
         CharBaseInfoRec* rec = i >= 0 && i < g_charBaseInfoDB.m_numRecords ? &g_charBaseInfoDB.m_records[i] : nullptr;
 
-        if (rec && static_cast<uint8_t>(rec->m_raceID) == raceID) {
+        if (rec && static_cast<uint8_t>(rec->m_raceID) == raceID &&
+            static_cast<uint8_t>(rec->m_classID) >= 1 && static_cast<uint8_t>(rec->m_classID) <= WOWDECOMP_MAX_CLASSES &&
+            g_chrClassesDB.GetRecord(static_cast<uint8_t>(rec->m_classID))) {
             count++;
         }
     }
@@ -724,7 +743,9 @@ void CCharacterCreation::CalcClasses(int32_t raceID) {
     for (int32_t i = 0; i < g_charBaseInfoDB.m_numRecords; i++) {
         CharBaseInfoRec* rec = i >= 0 && i < g_charBaseInfoDB.m_numRecords ? &g_charBaseInfoDB.m_records[i] : nullptr;
 
-        if (rec && static_cast<uint8_t>(rec->m_raceID) == raceID) {
+        if (rec && static_cast<uint8_t>(rec->m_raceID) == raceID &&
+            static_cast<uint8_t>(rec->m_classID) >= 1 && static_cast<uint8_t>(rec->m_classID) <= WOWDECOMP_MAX_CLASSES &&
+            g_chrClassesDB.GetRecord(static_cast<uint8_t>(rec->m_classID))) {
             CCharacterCreation::m_classes.m_data[index++] = g_chrClassesDB.GetRecord(static_cast<uint8_t>(rec->m_classID));
         }
     }
@@ -743,10 +764,26 @@ void CCharacterCreation::ResetCharCustomizeInfo() {
         CCharacterCreation::m_charCustomizeFrame->m_model->DetachAllChildrenById(0);
     }
 
+    // Esteria: some listed races have no loadable model (missing display/model records). Retry with another random
+    // race until a character exists, so the rest of the glue never sees a null component.
     ComponentData data;
-    CCharacterCreation::GetRandomRaceAndSex(&data);
-    CCharacterCreation::CalcClasses(data.m_preferences.m_raceID);
-    CCharacterCreation::InitCharacterComponents(&data, true);
+    for (int32_t attempt = 0; attempt < 64; attempt++) {
+        data = ComponentData();
+        CCharacterCreation::GetRandomRaceAndSex(&data);
+        CCharacterCreation::CalcClasses(data.m_preferences.m_raceID);
+        CCharacterCreation::InitCharacterComponents(&data, true);
+
+        if (CCharacterCreation::m_character && CCharacterCreation::m_character->m_data.m_model) {
+            break;
+        }
+
+        EsteriaTrace("create screen: race %u sex %u has no loadable model", data.m_preferences.m_raceID, data.m_preferences.m_sexID);
+    }
+
+    if (!CCharacterCreation::m_character) {
+        return;
+    }
+
     CCharacterCreation::SetSelectedClass(CCharacterCreation::GetRandomClassID());
     data.m_preferences.m_classId = CCharacterCreation::m_selectedClassID;
 

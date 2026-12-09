@@ -13,6 +13,8 @@ project(wowdecomp CXX C)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
+include(cmake/ExtendedLimits.cmake)
+
 if (NOT CMAKE_SYSTEM_NAME MATCHES "Windows")
     message(FATAL_ERROR "wowdecomp targets Windows only.")
 endif ()
@@ -115,5 +117,13 @@ endif ()
 foreach (target Wow WowClient MapViewer M2Viewer GxTest MpqTest BlpTest DbcTest AssetCheck)
     if (TARGET ${target})
         target_sources(${target} PRIVATE ${CMAKE_SOURCE_DIR}/waystone.rc)
+    endif ()
+endforeach ()
+
+# Embed the native cursor art: release clients intentionally disable loose-file reads.
+configure_file(Addons/Cursors/CursorThemes.rc.in CursorThemes.rc @ONLY)
+foreach (target Wow WowClient)
+    if (TARGET ${target})
+        target_sources(${target} PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/CursorThemes.rc")
     endif ()
 endforeach ()
